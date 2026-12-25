@@ -19,16 +19,26 @@ Follow these principles for all TrayPage work:
    Do not invent direct API calls or URL shapes when a supported tool can do the job.
 3. **Default target unless told otherwise**: create pages in the authorized default project unless
    the user names an organization or project.
-4. **Human URLs only**: return `review_url` and `share_url`; never hand users `/viewer/...` URLs.
+4. **Single, exact review URL; separate share URL**: trust the human-facing URL returned by
+   TrayPage tools—never hand users `/viewer/...` URLs and never guess, infer, or rewrite the URL
+   origin. For review, return **one** link only using this precedence for the target version:
+   (1) the session-specific `review_url` if a CLI review session succeeded, (2) otherwise that
+   version's `review_url` from MCP/API (including when the CLI is unavailable or session startup
+   fails), (3) if neither returned a usable `review_url` (for example on an older server or
+   misconfigured deployment), report the saved `page_id`, `version_number`, and draft/published
+   status along with what is missing—without re-creating the page, publishing the draft, or
+   fabricating a URL. Never pair a review link with `share_url` or a fallback `localhost` URL.
+   Return `share_url` when publishing a version or when the user explicitly asks to share it.
 5. **Keep creation and publishing separate**: `create_page` and `create_page_version` create draft
    versions. Call `publish_version` only after the user wants a version shown from the share URL.
 6. **Use connected review sessions when possible**: after creating or publishing a version that
    needs human review, start a TrayPage CLI review session with the watcher attached when an
-   official `traypage` CLI is available. Give the user the session-specific URL and ask them to
-   open that URL, not a previously opened page tab. A review session does not publish the draft.
+   official `traypage` CLI is available. Give the user only the session-specific `review_url` and
+   ask them to open that URL, not a previously opened page tab or non-session link. A review
+   session does not publish the draft.
 7. **Act on review completion**: when a review-session result or revision prompt arrives, treat it
-   as the next work item. Apply the feedback, create a revised draft version, and report the new
-   review URL instead of stopping at a summary.
+   as the next work item. Apply the feedback, create a revised draft version, and report the next
+   review result (following Principle 4) instead of stopping at a summary.
 8. **Do not overclaim review state**: creating or publishing a revised version does not
    automatically resolve comments. Resolve a thread only after replying with what changed or
    answering the question.
@@ -51,9 +61,11 @@ Prefer TrayPage MCP tools when they are available in the agent:
 - `get_page_revision_prompt`
 - `list_pages`
 
-If the MCP tools are not available, tell the user to connect TrayPage at user/global scope with
-`https://tray.page/api/mcp`. Do not spend time hand-rolling HTTP calls unless the user explicitly
-asks for automation outside an MCP-capable client.
+If the MCP tools are not available, tell the user to connect TrayPage at user/global scope: keep
+their selected self-hosted MCP endpoint if they are using a self-hosted instance (for example via
+`TRAYPAGE_MCP_URL`), or use `https://tray.page/api/mcp` for TrayPage SaaS. Do not spend time
+hand-rolling HTTP calls unless the user explicitly asks for automation outside an MCP-capable
+client.
 
 In Claude Code, this skill can also be loaded by the TrayPage plugin as
 `/traypage:page`. The plugin already declares the MCP connection: use `/mcp` to
@@ -69,15 +81,26 @@ resume the agent loop. MCP authentication does not authenticate the CLI. Check `
 for both authentication and API base URL. Before starting a review, confirm the CLI points at the
 same TrayPage environment as the MCP server, including any `TRAYPAGE_MCP_URL` override. Use
 `TRAYPAGE_API_BASE_URL` or `--api-base-url` to select that environment and `traypage auth login` when
-needed; select access matching the page's organization/project. The CLI base URL is the origin,
+needed; select access matching the page's organization/project. The CLI base URL is the API origin,
 not the MCP endpoint: for `http://localhost:3000/api/mcp`, use `http://localhost:3000`.
 
-If the CLI is not available when a version is ready for review, return the normal review/share URLs
-and report whether the version is a draft or published. Explain
-the practical benefit of installing/using the CLI: it can create a review session, give the reviewer
-a session-specific URL, wait or resume later, and hand completed review feedback back to the agent
-without manual copy/paste. Do not block the page result on CLI setup unless the user asked for a
-fully connected review loop.
+Self-hosted TrayPage servers that support `REVIEW_ORIGIN` can configure a separate HTTPS review
+origin on the server (for example via Tailscale or a private reverse proxy) so tool responses
+return a reachable human-facing `review_url` while MCP and CLI keep using the local or internal
+API endpoint. `REVIEW_ORIGIN` is server-side only: never set `TRAYPAGE_MCP_URL`,
+`TRAYPAGE_API_BASE_URL`, or `--api-base-url` to the review host just to change review links. Do
+not judge whether MCP and CLI target the same TrayPage environment by comparing the hostname of a
+returned `review_url`; compare the MCP server's configured API origin against the CLI's API base
+URL from `traypage auth status`. When `REVIEW_ORIGIN` is unset or on TrayPage SaaS, existing
+default URL resolution applies unchanged.
+
+If the CLI is not available when a version is ready for review, return that version's review result
+following Principle 4 (the version's `review_url`, or the saved state and missing link if none was
+returned) and report whether the version is a draft or published. Explain the practical benefit of
+installing/using the CLI: it can create a review session, give the reviewer a session-specific URL,
+wait or resume later, and hand completed review feedback back to the agent without manual
+copy/paste. Do not block the page result on CLI setup unless the user asked for a fully connected
+review loop.
 
 ## Create a New Draft Page
 
@@ -91,18 +114,19 @@ fully connected review loop.
    - `content_type`
    - optional `changelog` (a short note about the first version)
    - optional `organization_id` and `project_id` only when the user asks for a non-default target.
-4. Return the important result fields:
-   - `review_url` for authenticated review, comments, and version comparison.
-   - `share_url` for human sharing through TrayPage's share gate after a version is published.
-   - `page_id` for later comment fetching and revisions.
-   - `version_number` for publishing the reviewed version.
-5. Tell the user the created version is a draft. The share URL is stable, but it will not show the
-   draft body until a version is published.
+4. If the user wants human review before publishing and the `traypage` CLI is available, start a
+   connected review session for this draft first (using the command and handoff below). Do not
+   publish just to start review.
+5. Return the relevant result fields:
+   - Follow Principle 4 for the review link (the session `review_url` if a CLI session succeeded;
+     otherwise the `review_url` from `create_page`; if neither returned a usable `review_url`,
+     report the saved draft and missing link).
+   - Include `share_url` only if the user explicitly asked for the share link; remind them that
+     the share URL is stable but will not show the draft body until a version is published.
+   - Include `page_id` (when helpful for later comment fetching and revisions) and
+     `version_number`, and state that the created version is a draft.
 
 Do not give users `/viewer/...` URLs directly. Viewer URLs are implementation details.
-
-If the user wants human review before publishing, start a connected review session for this draft
-when the CLI is available, using the command and handoff below. Do not publish just to start review.
 
 ## Publish a Reviewed Version
 
@@ -114,9 +138,11 @@ Call `publish_version` with:
 - `page_id`
 - `version_number`
 
-Publishing makes that version live on the stable `share_url`. Only one version can be live at a
-time; publishing a new version returns the previous live version to draft. This does not change who
-can open the share URL. Use `set_page_visibility` when the user asks to change the audience.
+Publishing makes that version live on the stable `share_url`. Return `share_url` so the user can
+share the published version (`REVIEW_ORIGIN` does not change `share_url`, authentication, or
+visibility). Only one version can be live at a time; publishing a new version returns the previous
+live version to draft. This does not change who can open the share URL. Use `set_page_visibility`
+when the user asks to change the audience.
 
 ## Connected Browser Review
 
@@ -130,7 +156,10 @@ traypage review start --page <page_id> --version <version_number> --watch
 Use the exact command shape supported by the installed CLI or current TrayPage docs. When the
 review session starts:
 
-1. Give the user the returned review URL.
+1. Give the user **only** the session-specific `review_url` returned by the CLI (exact as
+   returned, per Principle 4). On a self-hosted server that supports and configures
+   `REVIEW_ORIGIN`, the CLI returns that configured origin with the version and `reviewSession`
+   parameter preserved while keeping its API/watch connection on the configured API base URL.
 2. Tell them to open that URL. A normal page tab opened before the session started will not
    automatically connect to the review session, because the session is identified by the
    `reviewSession` URL parameter.
@@ -140,11 +169,15 @@ review session starts:
    checks the current result; if review is still waiting, it can return that state without waiting.
 
 Review sessions require CLI authentication and access to read comments and revision prompts.
-Report connection or scope failures without publishing the draft or switching the page target.
-Never paste authentication tokens or review-session watch tokens into chat or page content.
+If starting the session fails or does not return a usable `review_url` (for example due to
+connection, auth, scope, or server configuration issues), report the failure without switching
+the page target and fall back to Principle 4 (that version's `review_url` from MCP if available,
+or the saved version and missing link).
+Never paste authentication tokens or review-session watch tokens into chat, links, or page content.
 
-If the CLI is not available, still return the normal `review_url`/`share_url`, then explain that the
-CLI enables the connected "review complete -> agent resumes -> revised version" flow.
+If the CLI is not available, report that version's review link (or missing-link status) per
+Principle 4, then explain that the CLI enables the connected "review complete -> agent resumes ->
+revised version" flow.
 
 ## Targeting Organization and Project
 
@@ -195,12 +228,18 @@ When the user asks to apply TrayPage comments:
    - updated `content`
    - `content_type`
    - `changelog` (always pass it; see below)
-6. Return the new `version_number`, `review_url`/`share_url` when available, and tell the user the
-   revised version is a draft until published.
-7. If the user wants the revised version to appear from the share URL, call `publish_version` with
-   the new `version_number` after review.
-8. If the revision follows a connected review session, give the user the new review URL and, when
-   CLI support is available, start or offer to start the next review session for the new version.
+6. If the revision needs another human review (for example following a connected review session)
+   and the `traypage` CLI is available, start the next review session for the new `version_number`
+   (or offer to start it when the user did not ask to continue a connected loop).
+7. Report the new `version_number`, state that the revised version is a draft until published, and
+   return the review result following Principle 4 (the new session's `review_url` if started,
+   otherwise the new version's `review_url` from `create_page_version`; never an older version's
+   link). Note that per-version `review_url` on `create_page_version` (and `REVIEW_ORIGIN`)
+   requires a compatible newer TrayPage server—on older servers where `create_page_version`
+   omits `review_url` and no CLI session URL was obtained, report the saved draft and missing
+   link per Principle 4.
+8. If the user wants the revised version to appear from the share URL, call `publish_version` with
+   the new `version_number` after review and return `share_url`.
 
 Write the `changelog` for the reviewer. TrayPage shows it above the page when the reviewer opens the
 version and again in the publish confirmation, so it is the first thing they read to check the
@@ -274,16 +313,18 @@ rules.
 
 After creating, publishing, or revising, give the user:
 
-- what was created, published, or changed,
-- `review_url` when available,
-- `share_url` when available,
+- what was created, published, or changed (including `version_number` and draft vs. published state),
+- **for review**, the single review result per Principle 4 (session `review_url` if a CLI session
+  succeeded, else that version's `review_url`, else the saved version and missing-link note—never
+  with `share_url`, a fallback `localhost` URL, or a rewritten origin),
+- **for publishing or explicit sharing**, `share_url`,
 - `page_id` if it will help with future revisions,
 - the organization/project target only if it was explicit or relevant,
-- review-session URL and resume command when a CLI review session was started.
+- the CLI resume command when an asynchronous review-session handoff was requested.
 
 When a review session is involved, phrase the next step concretely: ask the user to open the
-session-specific URL you just returned. Avoid saying "use the page you already have open" because a
-pre-existing tab without `reviewSession=...` is not connected to the CLI watcher.
+session-specific `review_url` you just returned. Avoid saying "use the page you already have open"
+because a pre-existing tab without `reviewSession=...` is not connected to the CLI watcher.
 
 If this skill gives wrong or outdated guidance, or the user says the TrayPage workflow should work
 differently, offer to file feedback against `https://github.com/8d-inc/traypage-skills`.
