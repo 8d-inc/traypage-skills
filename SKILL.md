@@ -21,13 +21,14 @@ Follow these principles for all TrayPage work:
    the user names an organization or project.
 4. **Single, exact review URL; separate share URL**: trust the human-facing URL returned by
    TrayPage tools—never hand users `/viewer/...` URLs and never guess, infer, or rewrite the URL
-   origin. When asking the user to review a version, return **one** review link only: the active
-   review session's `review_url` if a session was started for that version, otherwise that
-   version's `review_url`. Do not pair a review link with `share_url` or a fallback `localhost`
-   URL. Return `share_url` when publishing a version or when the user explicitly asks to share it.
-   If a usable `review_url` is missing (for example on an older server or misconfigured
-   deployment), report what was saved and what is missing without re-creating the page, publishing
-   the draft, or guessing a URL.
+   origin. For review, return **one** link only using this precedence for the target version:
+   (1) the session-specific `review_url` if a CLI review session succeeded, (2) otherwise that
+   version's `review_url` from MCP/API (including when the CLI is unavailable or session startup
+   fails), (3) if neither returned a usable `review_url` (for example on an older server or
+   misconfigured deployment), report the saved `page_id`, `version_number`, and draft/published
+   status along with what is missing—without re-creating the page, publishing the draft, or
+   fabricating a URL. Never pair a review link with `share_url` or a fallback `localhost` URL.
+   Return `share_url` when publishing a version or when the user explicitly asks to share it.
 5. **Keep creation and publishing separate**: `create_page` and `create_page_version` create draft
    versions. Call `publish_version` only after the user wants a version shown from the share URL.
 6. **Use connected review sessions when possible**: after creating or publishing a version that
@@ -36,9 +37,8 @@ Follow these principles for all TrayPage work:
    ask them to open that URL, not a previously opened page tab or non-session link. A review
    session does not publish the draft.
 7. **Act on review completion**: when a review-session result or revision prompt arrives, treat it
-   as the next work item. Apply the feedback, create a revised draft version, and report the single
-   new review URL (or the saved version and missing-link status on older servers that omit
-   `review_url`) instead of stopping at a summary.
+   as the next work item. Apply the feedback, create a revised draft version, and report the next
+   review result (following Principle 4) instead of stopping at a summary.
 8. **Do not overclaim review state**: creating or publishing a revised version does not
    automatically resolve comments. Resolve a thread only after replying with what changed or
    answering the question.
@@ -61,9 +61,11 @@ Prefer TrayPage MCP tools when they are available in the agent:
 - `get_page_revision_prompt`
 - `list_pages`
 
-If the MCP tools are not available, tell the user to connect TrayPage at user/global scope with
-`https://tray.page/api/mcp`. Do not spend time hand-rolling HTTP calls unless the user explicitly
-asks for automation outside an MCP-capable client.
+If the MCP tools are not available, tell the user to connect TrayPage at user/global scope: keep
+their selected self-hosted MCP endpoint if they are using a self-hosted instance (for example via
+`TRAYPAGE_MCP_URL`), or use `https://tray.page/api/mcp` for TrayPage SaaS. Do not spend time
+hand-rolling HTTP calls unless the user explicitly asks for automation outside an MCP-capable
+client.
 
 In Claude Code, this skill can also be loaded by the TrayPage plugin as
 `/traypage:page`. The plugin already declares the MCP connection: use `/mcp` to
@@ -92,16 +94,13 @@ returned `review_url`; compare the MCP server's configured API origin against th
 URL from `traypage auth status`. When `REVIEW_ORIGIN` is unset or on TrayPage SaaS, existing
 default URL resolution applies unchanged.
 
-If the CLI is not available when a version is ready for review, return only that version's
-`review_url` (exact as returned by TrayPage; do not add `share_url` or a fallback `localhost` URL
-alongside it, and do not guess or rewrite the URL) and report whether the version is a draft or
-published. If no `review_url` was returned (for example on an older TrayPage server or due to
-server misconfiguration), report the saved `page_id`, `version_number`, and draft/published state
-along with the missing review link without re-creating or publishing the page. Explain the
-practical benefit of installing/using the CLI: it can create a review session, give the reviewer a
-session-specific URL, wait or resume later, and hand completed review feedback back to the agent
-without manual copy/paste. Do not block the page result on CLI setup unless the user asked for a
-fully connected review loop.
+If the CLI is not available when a version is ready for review, return that version's review result
+following Principle 4 (the version's `review_url`, or the saved state and missing link if none was
+returned) and report whether the version is a draft or published. Explain the practical benefit of
+installing/using the CLI: it can create a review session, give the reviewer a session-specific URL,
+wait or resume later, and hand completed review feedback back to the agent without manual
+copy/paste. Do not block the page result on CLI setup unless the user asked for a fully connected
+review loop.
 
 ## Create a New Draft Page
 
@@ -119,18 +118,13 @@ fully connected review loop.
    connected review session for this draft first (using the command and handoff below). Do not
    publish just to start review.
 5. Return the relevant result fields:
-   - For review, return **one** review link only: the session-specific `review_url` if a CLI
-     review session was started for this version, otherwise the `review_url` returned by
-     `create_page`. Return the tool-provided URL verbatim—do not guess or rewrite its origin, and
-     do not append `share_url` or a fallback `localhost` URL alongside it.
+   - Follow Principle 4 for the review link (the session `review_url` if a CLI session succeeded;
+     otherwise the `review_url` from `create_page`; if neither returned a usable `review_url`,
+     report the saved draft and missing link).
    - Include `share_url` only if the user explicitly asked for the share link; remind them that
      the share URL is stable but will not show the draft body until a version is published.
    - Include `page_id` (when helpful for later comment fetching and revisions) and
      `version_number`, and state that the created version is a draft.
-   - If `create_page` did not return a usable `review_url` (for example due to server
-     misconfiguration or an older server), report the saved `page_id`, `version_number`, and draft
-     status and state that no review URL was returned—do not re-create the page, publish the draft,
-     or fabricate a URL.
 
 Do not give users `/viewer/...` URLs directly. Viewer URLs are implementation details.
 
@@ -163,8 +157,7 @@ Use the exact command shape supported by the installed CLI or current TrayPage d
 review session starts:
 
 1. Give the user **only** the session-specific `review_url` returned by the CLI (exact as
-   returned). Do not rewrite its host and do not also include a non-session `review_url`, a
-   fallback `localhost` URL, or `share_url`. On a self-hosted server that supports and configures
+   returned, per Principle 4). On a self-hosted server that supports and configures
    `REVIEW_ORIGIN`, the CLI returns that configured origin with the version and `reviewSession`
    parameter preserved while keeping its API/watch connection on the configured API base URL.
 2. Tell them to open that URL. A normal page tab opened before the session started will not
@@ -177,15 +170,13 @@ review session starts:
 
 Review sessions require CLI authentication and access to read comments and revision prompts.
 If starting the session fails or does not return a usable `review_url` (for example due to
-connection, auth, scope, or server configuration issues), report the failure alongside the saved
-version (`page_id`, `version_number`) and, if available, that version's single `review_url` from
-MCP—without re-creating the page, publishing the draft, switching the page target, adding
-`share_url` or a fallback `localhost` URL, or fabricating a URL.
+connection, auth, scope, or server configuration issues), report the failure without switching
+the page target and fall back to Principle 4 (that version's `review_url` from MCP if available,
+or the saved version and missing link).
 Never paste authentication tokens or review-session watch tokens into chat, links, or page content.
 
-If the CLI is not available, return only that version's `review_url` (never adding `share_url` or
-a fallback `localhost` URL alongside it, or report the saved version and missing link if
-unavailable), then explain that the CLI enables the connected "review complete -> agent resumes ->
+If the CLI is not available, report that version's review link (or missing-link status) per
+Principle 4, then explain that the CLI enables the connected "review complete -> agent resumes ->
 revised version" flow.
 
 ## Targeting Organization and Project
@@ -241,18 +232,12 @@ When the user asks to apply TrayPage comments:
    and the `traypage` CLI is available, start the next review session for the new `version_number`
    (or offer to start it when the user did not ask to continue a connected loop).
 7. Report the new `version_number`, state that the revised version is a draft until published, and
-   give the user **one** review link only:
-   - If a CLI review session was started for the new version, return only that session's
-     `review_url`.
-   - Otherwise, return only the new version's `review_url` returned by `create_page_version`
-     (exact as returned, without adding `share_url`, a fallback `localhost` URL, or an older
-     version's link).
-   - Note that per-version `review_url` on `create_page_version` (and `REVIEW_ORIGIN` support)
-     requires a compatible newer TrayPage server. On older TrayPage servers where
-     `create_page_version` omits `review_url` and no CLI review session URL is available, report
-     that the revised draft was saved (`page_id`, `version_number`) and explicitly state that no
-     `review_url` was returned—do not guess or reconstruct a version URL, re-create the page, or
-     publish the draft.
+   return the review result following Principle 4 (the new session's `review_url` if started,
+   otherwise the new version's `review_url` from `create_page_version`; never an older version's
+   link). Note that per-version `review_url` on `create_page_version` (and `REVIEW_ORIGIN`)
+   requires a compatible newer TrayPage server—on older servers where `create_page_version`
+   omits `review_url` and no CLI session URL was obtained, report the saved draft and missing
+   link per Principle 4.
 8. If the user wants the revised version to appear from the share URL, call `publish_version` with
    the new `version_number` after review and return `share_url`.
 
@@ -329,14 +314,9 @@ rules.
 After creating, publishing, or revising, give the user:
 
 - what was created, published, or changed (including `version_number` and draft vs. published state),
-- **for review**, **one** review link only: the session-specific `review_url` when a CLI review
-  session was started for that version, otherwise that version's `review_url` returned by MCP/API.
-  Return the tool-provided URL verbatim; never guess or rewrite its origin, and never append
-  `share_url` or a fallback `localhost` URL alongside a review link,
-- **when no usable `review_url` was returned** (for example on older TrayPage servers where
-  `create_page_version` omits `review_url`, or when server configuration/session startup fails),
-  the saved `page_id` and `version_number` plus a clear note on what is missing—without re-creating
-  the page, publishing the draft, or guessing a URL,
+- **for review**, the single review result per Principle 4 (session `review_url` if a CLI session
+  succeeded, else that version's `review_url`, else the saved version and missing-link note—never
+  with `share_url`, a fallback `localhost` URL, or a rewritten origin),
 - **for publishing or explicit sharing**, `share_url`,
 - `page_id` if it will help with future revisions,
 - the organization/project target only if it was explicit or relevant,
