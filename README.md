@@ -66,7 +66,22 @@ traypage auth status
 ```
 
 The MCP login and CLI login are separate. Select matching organization/project
-access when using them together. After creating a draft, the agent can run:
+access when using them together.
+
+For a later change request in T3 Code or standalone Codex, use Node.js 22.13 or
+later and a CLI with `review follow`. Run this from the original conversation
+after creating each draft through MCP:
+
+```bash
+traypage review follow --page <page_id> --version <version_number>
+```
+
+Check `agent_connected` for the current connection and `auto_restart` for crash
+recovery. The installed CLI uses launchd on macOS or a systemd user service on
+Linux when available. Open the returned version URL and select **Request changes**
+as the signed-in page creator. For a CLI upload, add `--follow` to `traypage publish`.
+
+For a live review, keep the agent waiting with this command instead:
 
 ```bash
 traypage review start --page <page_id> --version <version_number> --watch
