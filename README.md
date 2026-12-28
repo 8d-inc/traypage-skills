@@ -69,17 +69,28 @@ The MCP login and CLI login are separate. Select matching organization/project
 access when using them together.
 
 For a later change request in T3 Code or standalone Codex, use Node.js 22.13 or
-later and a CLI with `review follow`. Run this from the original conversation
+later and a CLI whose help lists both `review ensure` and `review follow`.
+Run this from the original conversation
 after creating each draft through MCP:
 
 ```bash
 traypage review follow --page <page_id> --version <version_number>
 ```
 
-Check `agent_connected` for the current connection and `auto_restart` for crash
-recovery. The installed CLI uses launchd on macOS or a systemd user service on
-Linux when available. Open the returned version URL and select **Request changes**
-as the signed-in page creator. For a CLI upload, add `--follow` to `traypage publish`.
+Check `agent_connected` and open the returned version URL. Select **Request changes**
+as the signed-in page creator. For CLI uploads, use `traypage publish <file> --follow`.
+
+The CLI starts a background listener without registering a service. The skill uses
+`traypage review ensure` to restore existing follows when the agent next uses TrayPage.
+If the host stops child processes, requests saved with **Send on reconnect** can wait
+until then. Inspect the current state with `traypage review status`.
+
+For optional recovery when Claude Code starts a session on macOS or Linux, run
+`traypage review hook` and inspect the printed settings. Append just the entry to
+`hooks.SessionStart` in your user settings. Remove it to opt out. The plugin does not
+install hooks. Other hosts with startup commands can run `traypage review ensure --quiet`.
+After upgrading the CLI, use `traypage review restart` to hand off its background listener
+and regenerate the hook if the executable paths changed.
 
 For a live review, keep the agent waiting with this command instead:
 
